@@ -7,22 +7,29 @@
 //! L0/L1/L2 tree. A principal allowed to read the secret asks a DC for that node
 //! (`GetKey` over MS-GKDI), then derives downwards.
 //!
-//! This crate does everything except the RPC call:
+//! The full pipeline:
 //!
 //! 1. [`LapsBlob::parse`] / [`cms::ProtectedBlob::parse`] — unwrap the CMS, recover the key
 //!    identifier.
-//! 2. [`gkdi::GroupKeyEnvelope::parse`] — decode what `GetKey` returned.
+//! 2. Fetch the envelope from a DC: either [`rpc::get_key`] (feature `rpc`) or hand the
+//!    reply bytes to [`gkdi::GroupKeyEnvelope::parse`] yourself.
 //! 3. [`gkdi::compute_l2_key`] — walk the tree down to the exact node. Pure computation.
 //! 4. [`cms::ProtectedBlob`] + [`decrypt_with_seed_key`] — unwrap the content key and open
 //!    the AES-GCM content.
 //!
-//! Transport is deliberately out of scope: bring your own DCE/RPC and hand the bytes here.
+//! Without the `rpc` feature the crate is pure computation (no dcerpc/tokio dep): bring your
+//! own transport and feed the `GetKey` reply bytes to `GroupKeyEnvelope::parse`.
 
 pub mod cms;
 mod cursor;
 pub mod der;
 pub mod gkdi;
 pub mod kdf;
+
+/// MS-GKDI `GetKey` RPC client — sealed ncacn_ip_tcp against a DC's ISDKey interface.
+/// Enable with `cargo … --features rpc`.
+#[cfg(feature = "rpc")]
+pub mod rpc;
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};

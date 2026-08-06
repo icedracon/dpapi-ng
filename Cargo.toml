@@ -1,6 +1,6 @@
 [package]
 name = "dpapi-ng"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.74"
 description = "Pure-Rust DPAPI-NG (CNG group protection) and MS-GKDI key derivation — decrypt Windows LAPS, gMSA and dMSA password blobs without a Windows host."
@@ -11,6 +11,12 @@ readme = "README.md"
 keywords = ["dpapi", "laps", "gmsa", "active-directory", "windows"]
 categories = ["cryptography", "parser-implementations", "os::windows-apis"]
 
+[features]
+default = []
+# `rpc` pulls in the MS-GKDI `GetKey` RPC client (sealed ncacn_ip_tcp via `dcerpc` +
+# `ms-ndr`). Off by default so pure-crypto users don't pay for the transport stack.
+rpc = ["dep:dcerpc", "dep:ms-ndr", "dep:tokio"]
+
 [dependencies]
 thiserror = "2"
 hmac = "0.12"
@@ -19,6 +25,9 @@ sha2 = "0.10"
 aes = "0.8"
 aes-gcm = "0.10"
 aes-kw = "0.2"
+dcerpc = { path = "../dcerpc", version = "0.2", optional = true }
+ms-ndr = { path = "../ms-ndr", version = "0.1", optional = true }
+tokio = { version = "1", features = ["net", "io-util", "time"], optional = true }
 
 [badges]
 maintenance = { status = "actively-developed" }
