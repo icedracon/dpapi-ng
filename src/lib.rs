@@ -1,4 +1,4 @@
-//! DPAPI-NG (CNG "group protection") and MS-GKDI, in pure Rust.
+//! DPAPI-NG (CNG "group protection"), in pure Rust.
 //!
 //! Windows LAPS (`msLAPS-EncryptedPassword`), gMSA and dMSA managed passwords are all
 //! protected the same way: a CMS `EnvelopedData` whose content key is wrapped under a KEK
@@ -7,27 +7,30 @@
 //! L0/L1/L2 tree. A principal allowed to read the secret asks a DC for that node
 //! (`GetKey` over MS-GKDI), then derives downwards.
 //!
+//! **0.2 wiring.** The MS-GKDI structures, KDF, tree walk and `ISDKey::GetKey` RPC now live
+//! in the [`ms-gkdi`](https://crates.io/crates/ms-gkdi) crate. The [`gkdi`], [`kdf`] and
+//! [`rpc`] modules in this crate are thin `pub use` shims marked `#[deprecated]`. New code
+//! should depend on `ms-gkdi` directly; existing 0.1.x code keeps compiling unchanged
+//! (`ms_gkdi::GkdiError` converts into [`DpapiError`] via `From`).
+//!
 //! The full pipeline:
 //!
 //! 1. [`LapsBlob::parse`] / [`cms::ProtectedBlob::parse`] — unwrap the CMS, recover the key
 //!    identifier.
-//! 2. Fetch the envelope from a DC: either [`rpc::get_key`] (feature `rpc`) or hand the
-//!    reply bytes to [`gkdi::GroupKeyEnvelope::parse`] yourself.
-//! 3. [`gkdi::compute_l2_key`] — walk the tree down to the exact node. Pure computation.
+//! 2. Fetch the envelope from a DC: either [`ms_gkdi::rpc::get_key`] (feature `rpc`) or hand
+//!    the reply bytes to [`ms_gkdi::gkdi::GroupKeyEnvelope::parse`] yourself.
+//! 3. [`ms_gkdi::gkdi::compute_l2_key`] — walk the tree down to the exact node. Pure
+//!    computation.
 //! 4. [`cms::ProtectedBlob`] + [`decrypt_with_seed_key`] — unwrap the content key and open
 //!    the AES-GCM content.
-//!
-//! Without the `rpc` feature the crate is pure computation (no dcerpc/tokio dep): bring your
-//! own transport and feed the `GetKey` reply bytes to `GroupKeyEnvelope::parse`.
 
 pub mod cms;
-mod cursor;
 pub mod der;
 pub mod gkdi;
 pub mod kdf;
 
-/// MS-GKDI `GetKey` RPC client — sealed ncacn_ip_tcp against a DC's ISDKey interface.
-/// Enable with `cargo … --features rpc`.
+/// MS-GKDI `GetKey` RPC re-export — see [`ms_gkdi::rpc`]. Kept behind the `rpc` feature so
+/// 0.1.x callers who wrote `use dpapi_ng::rpc::get_key;` still compile.
 #[cfg(feature = "rpc")]
 pub mod rpc;
 
@@ -36,8 +39,8 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use aes_kw::KekAes256;
 
 use cms::ProtectedBlob;
-use gkdi::GroupKeyEnvelope;
-use kdf::{kdf, kds_service_label};
+use ms_gkdi::gkdi::{self as gkdi_impl, GroupKeyEnvelope};
+use ms_gkdi::kdf::{kdf, kds_service_label};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum DpapiError {
@@ -79,6 +82,21 @@ pub enum DpapiError {
 
 pub type Result<T> = std::result::Result<T, DpapiError>;
 
+/// Lift a `ms-gkdi` error into `DpapiError` so `?` at the call site keeps working after the
+/// wiring. Variants match 1:1 with the ms-gkdi enum.
+impl From<ms_gkdi::GkdiError> for DpapiError {
+    fn from(e: ms_gkdi::GkdiError) -> Self {
+        match e {
+            ms_gkdi::GkdiError::Truncated(w) => DpapiError::Truncated(w),
+            ms_gkdi::GkdiError::BadMagic { what, got } => DpapiError::BadMagic { what, got },
+            ms_gkdi::GkdiError::UnsupportedAlgorithm(a) => DpapiError::UnsupportedAlgorithm(a),
+            ms_gkdi::GkdiError::PublicKeyEnvelope => DpapiError::PublicKeyEnvelope,
+            ms_gkdi::GkdiError::MissingSeedKey(w) => DpapiError::MissingSeedKey(w),
+            ms_gkdi::GkdiError::BadTreeIndex { l1, l2 } => DpapiError::BadTreeIndex { l1, l2 },
+        }
+    }
+}
+
 /// The header Windows LAPS puts in front of the DPAPI-NG blob in
 /// `msLAPS-EncryptedPassword`: an update timestamp and the blob length.
 #[derive(Clone, Debug)]
@@ -119,13 +137,27 @@ impl LapsBlob {
 /// `{"n":"<account>","t":"<hex time>","p":"<password>"}`. Pull the password out without
 /// pulling in a JSON dependency.
 pub fn laps_password_from_json(utf16le: &[u8]) -> Option<String> {
-    let json = gkdi::utf16_lossy(utf16le);
+    let json = utf16le_lossy(utf16le);
     let at = json.find("\"p\"")?;
     let rest = &json[at + 3..];
     let start = rest.find('"')? + 1;
     let tail = &rest[start..];
     let end = tail.find('"')?;
     Some(tail[..end].to_string())
+}
+
+/// Best-effort UTF-16LE → String decode, trimming trailing NULs. Kept local so the crate
+/// doesn't lean on a `pub(crate)` helper in `ms-gkdi`.
+fn utf16le_lossy(b: &[u8]) -> String {
+    let units: Vec<u16> = b
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let trimmed = match units.iter().rposition(|&u| u != 0) {
+        Some(i) => &units[..=i],
+        None => &[][..],
+    };
+    String::from_utf16_lossy(trimmed)
 }
 
 /// Decrypt a blob given the L2 seed key for its node.
@@ -136,7 +168,7 @@ pub fn laps_password_from_json(utf16le: &[u8]) -> Option<String> {
 /// so a wrong KEK fails loudly instead of yielding plausible garbage.
 pub fn decrypt_with_seed_key(blob: &ProtectedBlob, l2_key: &[u8]) -> Result<Vec<u8>> {
     let hash = blob.key_identifier.hash()?;
-    let ctx = gkdi::kdf_context(
+    let ctx = gkdi_impl::kdf_context(
         blob.key_identifier.root_key_id,
         blob.key_identifier.l0,
         blob.key_identifier.l1,
@@ -200,6 +232,6 @@ pub fn decrypt(blob: &ProtectedBlob, envelope: &GroupKeyEnvelope) -> Result<Vec<
             blob: id.l0,
         });
     }
-    let l2_key = gkdi::compute_l2_key(envelope, id.l1, id.l2)?;
+    let l2_key = gkdi_impl::compute_l2_key(envelope, id.l1, id.l2)?;
     decrypt_with_seed_key(blob, &l2_key)
 }

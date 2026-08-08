@@ -1,9 +1,9 @@
 [package]
 name = "dpapi-ng"
-version = "0.1.1"
+version = "0.2.0-dev"
 edition = "2021"
 rust-version = "1.74"
-description = "Pure-Rust DPAPI-NG (CNG group protection) and MS-GKDI key derivation — decrypt Windows LAPS, gMSA and dMSA password blobs without a Windows host."
+description = "Pure-Rust DPAPI-NG (CNG group protection) — decrypt Windows LAPS, gMSA and dMSA password blobs without a Windows host. Delegates the MS-GKDI key tree and ISDKey RPC to the `ms-gkdi` crate."
 license = "MIT"
 repository = "https://github.com/icedracon/dpapi-ng"
 documentation = "https://docs.rs/dpapi-ng"
@@ -13,21 +13,16 @@ categories = ["cryptography", "parser-implementations", "os::windows-apis"]
 
 [features]
 default = []
-# `rpc` pulls in the MS-GKDI `GetKey` RPC client (sealed ncacn_ip_tcp via `dcerpc` +
-# `ms-ndr`). Off by default so pure-crypto users don't pay for the transport stack.
-rpc = ["dep:dcerpc", "dep:ms-ndr", "dep:tokio"]
+# `rpc` re-exports the `GetKey` RPC caller from `ms-gkdi` so 0.1.x users keep the
+# `dpapi_ng::rpc::get_key` entry point. New code should import from `ms_gkdi::rpc`
+# directly — see the deprecation notice on the module.
+rpc = []
 
 [dependencies]
 thiserror = "2"
-hmac = "0.12"
-sha1 = "0.10"
-sha2 = "0.10"
-aes = "0.8"
 aes-gcm = "0.10"
 aes-kw = "0.2"
-dcerpc = { path = "../dcerpc", version = "0.2", optional = true }
-ms-ndr = { path = "../ms-ndr", version = "0.1", optional = true }
-tokio = { version = "1", features = ["net", "io-util", "time"], optional = true }
+ms-gkdi = { path = "../ms-gkdi", version = "0.1.0-dev" }
 
 [badges]
 maintenance = { status = "actively-developed" }

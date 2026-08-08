@@ -3,6 +3,10 @@ use dpapi_ng::gkdi::{
 };
 use dpapi_ng::kdf::{kdf, kds_service_label, HashAlg};
 use dpapi_ng::{cms, decrypt_with_kek, laps_password_from_json, DpapiError, LapsBlob};
+// After the 0.2 wiring, gkdi/kdf functions surface `ms_gkdi::GkdiError` directly. `?` at the
+// call site keeps working via `From<GkdiError> for DpapiError`, but tests that pattern-match
+// the concrete variant have to name the source error type.
+use ms_gkdi::GkdiError;
 
 const ROOT: RootKeyId = RootKeyId([
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
@@ -68,7 +72,7 @@ fn key_identifier_rejects_foreign_bytes() {
     bytes[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes()); // clobber the KDSK magic
     assert!(matches!(
         KeyIdentifier::parse(&bytes),
-        Err(DpapiError::BadMagic { .. })
+        Err(GkdiError::BadMagic { .. })
     ));
 }
 
@@ -168,7 +172,7 @@ fn a_later_node_without_an_l1_key_is_refused_not_looped() {
     let env = envelope(361, 7, 19, Vec::new(), vec![0x11; 64]);
     assert!(matches!(
         compute_l2_key(&env, 7, 20),
-        Err(DpapiError::MissingSeedKey("L1"))
+        Err(GkdiError::MissingSeedKey("L1"))
     ));
 }
 
@@ -177,11 +181,11 @@ fn out_of_range_indices_are_rejected() {
     let env = envelope(361, 7, 19, vec![0x22; 64], vec![0x11; 64]);
     assert!(matches!(
         compute_l2_key(&env, 32, 0),
-        Err(DpapiError::BadTreeIndex { .. })
+        Err(GkdiError::BadTreeIndex { .. })
     ));
     assert!(matches!(
         compute_l2_key(&env, 0, -1),
-        Err(DpapiError::BadTreeIndex { .. })
+        Err(GkdiError::BadTreeIndex { .. })
     ));
 }
 
@@ -197,6 +201,34 @@ fn kdf_output_is_deterministic_and_the_requested_length() {
     let short = kdf(HashAlg::Sha256, b"secret", b"label", b"ctx", 32);
     let long = kdf(HashAlg::Sha256, b"secret", b"label", b"ctx", 64);
     assert_ne!(&long[..32], &short[..]);
+}
+
+// ── wiring: dpapi-ng modules are re-exports of ms-gkdi ────────────────────────
+
+#[test]
+fn dpapi_gkdi_and_ms_gkdi_are_the_same_types() {
+    // The wiring is bit-for-bit: KeyIdentifier / GroupKeyEnvelope live in ms-gkdi, dpapi-ng
+    // just re-exports them. Prove it — a value built via the dpapi-ng path must be usable
+    // through the ms-gkdi path unchanged (same TypeId), and derivations must agree on the
+    // last byte, not just "some non-empty vec".
+    fn same_type<T: 'static>(_: &T, _: &T) {}
+    let env_dpapi: dpapi_ng::gkdi::GroupKeyEnvelope =
+        envelope(1, 0, 0, vec![0x99; 64], vec![0x77; 64]);
+    let env_ms: ms_gkdi::gkdi::GroupKeyEnvelope = env_dpapi.clone();
+    same_type(&env_dpapi, &env_ms);
+
+    let via_dpapi = dpapi_ng::gkdi::compute_l2_key(&env_dpapi, 0, 5).unwrap();
+    let via_ms = ms_gkdi::gkdi::compute_l2_key(&env_ms, 0, 5).unwrap();
+    assert_eq!(via_dpapi, via_ms);
+
+    // And the error type conversion — a GkdiError bubbling through `?` must land as the
+    // corresponding DpapiError variant, so 0.1.x callers using `Result<_, DpapiError>` see
+    // no behavioural change.
+    let bad = envelope(1, 0, 0, Vec::new(), vec![0x11; 64]);
+    let e: DpapiError = ms_gkdi::gkdi::compute_l2_key(&bad, 0, 20)
+        .unwrap_err()
+        .into();
+    assert_eq!(e, DpapiError::MissingSeedKey("L1"));
 }
 
 // ── CMS ───────────────────────────────────────────────────────────────────────

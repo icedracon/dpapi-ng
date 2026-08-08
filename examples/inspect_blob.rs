@@ -43,7 +43,9 @@ fn main() -> ExitCode {
                 l.blob
             }
             Err(e) => {
-                eprintln!("not a LAPS attribute value ({e}); retry with --raw if this is a bare CMS blob");
+                eprintln!(
+                    "not a LAPS attribute value ({e}); retry with --raw if this is a bare CMS blob"
+                );
                 return ExitCode::FAILURE;
             }
         }
@@ -60,24 +62,48 @@ fn main() -> ExitCode {
     let id = &blob.key_identifier;
     println!("key identifier");
     println!("  version            {}", id.version);
-    println!("  flags              {:#010x}{}", id.flags, if id.is_public_key() { " (public key)" } else { "" });
+    println!(
+        "  flags              {:#010x}{}",
+        id.flags,
+        if id.is_public_key() {
+            " (public key)"
+        } else {
+            ""
+        }
+    );
     println!("  root key           {}", id.root_key_id);
-    println!("  tree node          L0 {} · L1 {} · L2 {}", id.l0, id.l1, id.l2);
+    println!(
+        "  tree node          L0 {} · L1 {} · L2 {}",
+        id.l0, id.l1, id.l2
+    );
     println!("  kdf                {} ", id.kdf_algorithm);
     match id.hash() {
         Ok(h) => println!("  kdf hash           {}", h.name()),
         Err(e) => println!("  kdf hash           UNPARSED: {e}"),
     }
     println!("  secret algorithm   {}", id.secret_algorithm);
-    println!("  private/public len {} / {}", id.private_key_length, id.public_key_length);
-    println!("  domain / forest    {} / {}", id.domain_name, id.forest_name);
+    println!(
+        "  private/public len {} / {}",
+        id.private_key_length, id.public_key_length
+    );
+    println!(
+        "  domain / forest    {} / {}",
+        id.domain_name, id.forest_name
+    );
     println!("content");
     println!("  key wrap           {}", blob.key_wrap_oid);
     println!("  content cipher     {}", blob.content_cipher_oid);
-    println!("  nonce              {} ({} bytes)", hex(&blob.nonce), blob.nonce.len());
+    println!(
+        "  nonce              {} ({} bytes)",
+        hex(&blob.nonce),
+        blob.nonce.len()
+    );
     println!("  tag length         {}", blob.tag_len);
     println!("  wrapped key        {} bytes", blob.encrypted_key.len());
-    println!("  ciphertext         {} bytes", blob.encrypted_content.len());
+    println!(
+        "  ciphertext         {} bytes",
+        blob.encrypted_content.len()
+    );
     println!(
         "\nTo decrypt: ask a DC for root key {} at L0 {} (MS-GKDI GetKey), then\n\
          GroupKeyEnvelope::parse(response) and dpapi_ng::decrypt(&blob, &envelope).",
@@ -109,7 +135,20 @@ fn filetime_to_iso(ft: u64) -> String {
         y += 1;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let ml = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     while days >= ml[(m - 1) as usize] {
         days -= ml[(m - 1) as usize];
         m += 1;
