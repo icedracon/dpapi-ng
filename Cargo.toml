@@ -1,6 +1,6 @@
 [package]
 name = "dpapi-ng"
-version = "0.2.0-dev"
+version = "0.2.0"
 edition = "2021"
 authors = ["zevs"]
 rust-version = "1.74"
@@ -24,7 +24,7 @@ rpc = []
 thiserror = "2"
 aes-gcm = "0.10"
 aes-kw = "0.2"
-ms-gkdi = { path = "../ms-gkdi", version = "0.1.0-dev" }
+ms-gkdi = "0.1.0"
 
 [badges]
 maintenance = { status = "actively-developed" }
